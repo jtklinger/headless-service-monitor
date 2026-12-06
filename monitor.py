@@ -185,6 +185,17 @@ def check_claude_services(procs):
                         listening, "unknown")},
             ],
         })
+    elif launch_token_missing(load_launch_spec()):
+        # Down, but only the platform can start it again: not a failure.
+        items.append({
+            "id": "claude-remote-serve", "group": "Claude Services",
+            "name": "Claude remote server", "status": "info",
+            "summary": "idle · waiting for the platform to reconnect",
+            "detail": [{"label": "Process", "value": "no --serve daemon in ps"},
+                       {"label": "Launch token", "value": "gone"}],
+            "note": "the daemon's one-time token file no longer exists; the "
+                    "platform writes a new one the next time it connects",
+        })
     else:
         items.append({
             "id": "claude-remote-serve", "group": "Claude Services",
@@ -266,6 +277,24 @@ def load_launch_spec():
         return None
 
 
+def token_file_from_argv(argv):
+    """The --token-file <path> value from a launch argv, or None."""
+    try:
+        return argv[argv.index("--token-file") + 1]
+    except (ValueError, IndexError):
+        return None
+
+
+def launch_token_missing(spec):
+    """True iff the recorded launch reads a token file that no longer exists.
+
+    The platform writes that file when it starts the daemon. Once it is gone
+    (after a reboot, say) replaying the recorded argv can only fail, and only a
+    new connection from the platform brings the daemon back."""
+    path = token_file_from_argv((spec or {}).get("argv") or [])
+    return bool(path) and not os.path.exists(path)
+
+
 def _recent_attempts(now):
     try:
         with open(RESTART_STATE) as fh:
@@ -302,7 +331,7 @@ def _spawn_detached(argv, cwd, logpath):
 def restart_serve(dry_run=False):
     """Relaunch the control-plane serve daemon iff it is provably down.
 
-    Returns a result dict with an `action`: skip | error | throttled |
+    Returns a result dict with an `action`: skip | error | waiting | throttled |
     would-restart | restarted, and `ok` (bool)."""
     procs = ps_snapshot()
     capture_launch_spec(procs)          # keep the spec fresh while healthy
@@ -320,6 +349,11 @@ def restart_serve(dry_run=False):
         return {"action": "error", "ok": False,
                 "reason": "no launch spec captured yet; let the platform start "
                           "the daemon once so it can be recorded"}
+    if launch_token_missing(spec):
+        return {"action": "waiting", "ok": True,
+                "reason": "the recorded launch token file is gone, so a "
+                          "relaunch cannot succeed; waiting for the platform "
+                          "to start the daemon again"}
 
     now = time.time()
     recent = _recent_attempts(now)
@@ -363,11 +397,15 @@ def watch_serve(interval):
     """Watchdog loop: probe the control plane and relaunch only when down."""
     print(f"serve-watchdog: probing every {interval}s "
           "(relaunches only when the daemon is down)", flush=True)
+    last = None
     while True:
         res = restart_serve()
-        if res.get("action") != "skip":
+        action = res.get("action")
+        # "waiting" can last for hours: log it once, not every probe.
+        if action != "skip" and not (action == "waiting" and last == action):
             print(time.strftime("%Y-%m-%dT%H:%M:%S ") + json.dumps(res),
                   flush=True)
+        last = action
         time.sleep(interval)
 
 

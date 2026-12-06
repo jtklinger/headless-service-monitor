@@ -77,6 +77,13 @@ python3 monitor.py status                    # print the JSON status once
 
 Relaunches are rate-limited (default 3 per 30 min) to avoid crash loops.
 
+The daemon is launched with a one-time `--token-file` that the platform writes.
+If that file no longer exists (after a reboot, for example) a relaunch cannot
+succeed, so none is attempted: `restart-serve` reports `waiting`, and the
+dashboard shows the daemon as `info` ("idle · waiting for the platform to
+reconnect") instead of `fail`, so no alert is sent. It comes back when the
+platform next connects.
+
 ### Automatic restart (opt-in)
 
 `serve-watchdog.service` is a **template** — copy it to
